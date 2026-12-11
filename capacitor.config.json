@@ -1,0 +1,8 @@
+{
+  "appId": "app.shiftworkbench.mobile",
+  "appName": "Shift Workbench",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  }
+}

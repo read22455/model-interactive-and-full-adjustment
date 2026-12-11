@@ -1,5 +1,7 @@
 import { solve } from './scheduler'
 import { daysInMonth, MONTH_NAMES, type WorkbenchState } from './model'
+import { messages, type MsgKey, type Params } from '../locales/catalog'
+import { formatMessage } from './messageFormat'
 
 export interface YearWorkerRow {
   workerId: string
@@ -110,9 +112,32 @@ function tsvLine(cells: (string | number)[]): string {
   return cells.map((c) => String(c).replace(/\t/g, ' ')).join('\t')
 }
 
+/** The text a copy action needs, handed in so exports follow the interface language. */
+export interface CopyText {
+  monthName: (month: number) => string
+  t: (key: MsgKey, params?: Params) => string
+}
+
+/** English fallback for headless callers (the stress suite); the UI always passes its locale. */
+const EN_COPY: CopyText = {
+  monthName: (month: number) =>
+    new Intl.DateTimeFormat('en-GB', { month: 'long', timeZone: 'UTC' }).format(
+      new Date(Date.UTC(2000, month - 1, 1)),
+    ),
+  t: (key: MsgKey, params: Params = {}) => formatMessage(messages.en[key], params, 'en-GB'),
+}
+
 /** The month laid out exactly like the workbook's Output sheet. */
-export function monthOutputTSV(month: YearMonth): string {
-  const lines = [tsvLine(['Worker', 'Days Worked', 'Weekend Days', 'Thursday Days', 'Total Days'])]
+export function monthOutputTSV(month: YearMonth, copy: CopyText = EN_COPY): string {
+  const lines = [
+    tsvLine([
+      copy.t('export.worker'),
+      copy.t('export.daysWorked'),
+      copy.t('export.weekendDays'),
+      copy.t('export.thursdayDays'),
+      copy.t('export.totalDays'),
+    ]),
+  ]
   for (const row of month.workers) {
     lines.push(tsvLine([row.name, row.daysText, row.weekend, row.thursday, row.total]))
   }
@@ -120,20 +145,63 @@ export function monthOutputTSV(month: YearMonth): string {
 }
 
 /** The whole year laid out like the workbook's Year Summary: every month, then the year total. */
-export function yearTSV(year: number, months: YearMonth[], totals: YearWorkerTotal[]): string {
-  const lines = [tsvLine([`Shift Workbench - ${year} year summary`]), '']
-  lines.push(tsvLine(['Month', 'Worker', 'Days Worked', 'Weekend', 'Thursday', 'Other', 'Total']))
+export function yearTSV(
+  year: number,
+  months: YearMonth[],
+  totals: YearWorkerTotal[],
+  copy: CopyText = EN_COPY,
+): string {
+  const lines = [tsvLine([copy.t('export.yearTitle', { year })]), '']
+  lines.push(
+    tsvLine([
+      copy.t('export.month'),
+      copy.t('export.worker'),
+      copy.t('export.daysWorked'),
+      copy.t('export.weekend'),
+      copy.t('export.thursday'),
+      copy.t('export.other'),
+      copy.t('export.total'),
+    ]),
+  )
   for (const month of months) {
     for (const row of month.workers) {
       lines.push(
-        tsvLine([`${month.label} ${year}`, row.name, row.daysText, row.weekend, row.thursday, row.other, row.total]),
+        tsvLine([
+          `${copy.monthName(month.month)} ${year}`,
+          row.name,
+          row.daysText,
+          row.weekend,
+          row.thursday,
+          row.other,
+          row.total,
+        ]),
       )
     }
   }
   lines.push('')
-  lines.push(tsvLine([`Summary (${year} Total)`, 'Worker', 'Days Worked', 'Weekend', 'Thursday', 'Other', 'Total']))
+  lines.push(
+    tsvLine([
+      copy.t('export.summary', { year }),
+      copy.t('export.worker'),
+      copy.t('export.daysWorked'),
+      copy.t('export.weekend'),
+      copy.t('export.thursday'),
+      copy.t('export.other'),
+      copy.t('export.total'),
+    ]),
+  )
   for (const total of totals) {
-    lines.push(tsvLine(['', total.name, `${total.total} days`, total.weekend, total.thursday, total.other, total.total]))
+    lines.push(
+      tsvLine([
+        '',
+        total.name,
+        copy.t('export.daysCount', { count: total.total }),
+        total.weekend,
+        total.thursday,
+        total.other,
+        total.total,
+      ]),
+    )
   }
   return lines.join('\n')
 }

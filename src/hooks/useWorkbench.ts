@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { solve, type SolveResult } from '../lib/scheduler'
-import { defaultState, MONTH_NAMES, WORKER_COLORS, type WorkbenchState, type Worker } from '../lib/model'
+import { solve } from '../lib/scheduler'
+import { defaultState, WORKER_COLORS, type WorkbenchState, type Worker } from '../lib/model'
 import { scenario, type ScenarioId } from '../lib/scenarios'
+import { msg, useI18n, type MsgSpec } from '../lib/i18n'
 
 export interface HistoryEntry {
   id: string
-  label: string
+  /** Catalog reference, so the history reads in whatever language is chosen. */
+  label: MsgSpec
   at: number
   state: WorkbenchState
   coalesceKey?: string
@@ -35,7 +37,8 @@ function loadSession(): WorkbenchState {
     if (!parsed?.settings || !Array.isArray(parsed.workers) || parsed.workers.length === 0) {
       return defaultState()
     }
-    return parsed
+    // Sessions saved before weekend pairs existed carry no `pairs` list.
+    return { ...parsed, settings: { ...parsed.settings, pairs: parsed.settings.pairs ?? [] } }
   } catch {
     return defaultState()
   }
@@ -60,13 +63,10 @@ function writePresets(presets: Preset[]) {
   }
 }
 
-export function timeLabel(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-}
-
 export function useWorkbench() {
+  const { t } = useI18n()
   const [doc, setDoc] = useState<Doc>(() => ({
-    history: [{ id: 'init', label: 'Session opened', at: Date.now(), state: loadSession() }],
+    history: [{ id: 'init', label: msg('history.sessionOpened'), at: Date.now(), state: loadSession() }],
     pointer: 0,
   }))
   const [presets, setPresets] = useState<Preset[]>(() => loadPresets())
@@ -83,7 +83,7 @@ export function useWorkbench() {
   }, [state])
 
   const commit = useCallback(
-    (label: string, updater: (current: WorkbenchState) => WorkbenchState, coalesceKey?: string) => {
+    (label: MsgSpec, updater: (current: WorkbenchState) => WorkbenchState, coalesceKey?: string) => {
       setDoc((prev) => {
         const base = prev.history.slice(0, prev.pointer + 1)
         const last = base[base.length - 1]
@@ -111,7 +111,7 @@ export function useWorkbench() {
     [],
   )
 
-  const reset = useCallback((next: WorkbenchState, label: string) => {
+  const reset = useCallback((next: WorkbenchState, label: MsgSpec) => {
     setDoc({
       history: [{ id: nextId(), label, at: Date.now(), state: next }],
       pointer: 0,
@@ -134,7 +134,7 @@ export function useWorkbench() {
   }, [])
 
   const updateSettings = useCallback(
-    (patch: Partial<WorkbenchState['settings']>, label: string, coalesceKey?: string) => {
+    (patch: Partial<WorkbenchState['settings']>, label: MsgSpec, coalesceKey?: string) => {
       commit(
         label,
         (current) => ({ ...current, settings: { ...current.settings, ...patch } }),
@@ -145,7 +145,7 @@ export function useWorkbench() {
   )
 
   const updateWorker = useCallback(
-    (workerId: string, patch: Partial<Worker>, label: string, coalesceKey?: string) => {
+    (workerId: string, patch: Partial<Worker>, label: MsgSpec, coalesceKey?: string) => {
       commit(
         label,
         (current) => ({
@@ -160,7 +160,7 @@ export function useWorkbench() {
 
   const shiftMonth = useCallback(
     (delta: number) => {
-      commit('Month changed', (current) => {
+      commit(msg('history.monthChanged'), (current) => {
         let month = current.settings.month + delta
         let year = current.settings.year
         if (month < 1) {
@@ -182,7 +182,7 @@ export function useWorkbench() {
 
   const setMonth = useCallback(
     (year: number, month: number) => {
-      commit('Month changed', (current) => ({
+      commit(msg('history.monthChanged'), (current) => ({
         ...current,
         settings: { ...current.settings, year, month, holidays: [] },
         pins: [],
@@ -192,7 +192,7 @@ export function useWorkbench() {
   )
 
   const reroll = useCallback(() => {
-    commit('Rerolled seed', (current) => ({
+    commit(msg('history.rerolled'), (current) => ({
       ...current,
       settings: { ...current.settings, seed: Math.floor(Math.random() * 900000) + 100000 },
     }))
@@ -202,19 +202,21 @@ export function useWorkbench() {
     (day: number, workerId: string | null) => {
       const worker = workerId ? state.workers.find((w) => w.id === workerId) : null
       commit(
-        workerId ? `Day ${day} pinned to ${worker?.name ?? 'worker'}` : `Day ${day} kept open`,
+        workerId
+          ? msg('history.pinned', { day, name: worker?.name ?? t('history.aWorker') })
+          : msg('history.keptOpen', { day }),
         (current) => ({
           ...current,
           pins: [...current.pins.filter((p) => p.day !== day), { day, workerId }],
         }),
       )
     },
-    [commit, state.workers],
+    [commit, state.workers, t],
   )
 
   const unpinDay = useCallback(
     (day: number) => {
-      commit(`Day ${day} released`, (current) => ({
+      commit(msg('history.released', { day }), (current) => ({
         ...current,
         pins: current.pins.filter((p) => p.day !== day),
       }))
@@ -223,12 +225,12 @@ export function useWorkbench() {
   )
 
   const addWorker = useCallback(() => {
-    commit('Worker added', (current) => {
+    commit(msg('history.workerAdded'), (current) => {
       const used = new Set(current.workers.map((w) => w.color))
       const color = WORKER_COLORS.find((c) => !used.has(c)) ?? WORKER_COLORS[current.workers.length % WORKER_COLORS.length]
       const worker: Worker = {
         id: nextId(),
-        name: `Worker ${current.workers.length + 1}`,
+        name: t('worker.defaultName', { n: current.workers.length + 1 }),
         color,
         include: true,
         daysOff: [],
@@ -241,11 +243,11 @@ export function useWorkbench() {
       }
       return { ...current, workers: [...current.workers, worker] }
     })
-  }, [commit])
+  }, [commit, t])
 
   const removeWorker = useCallback(
     (workerId: string) => {
-      commit('Worker removed', (current) => ({
+      commit(msg('history.workerRemoved'), (current) => ({
         ...current,
         workers: current.workers.filter((w) => w.id !== workerId),
         pins: current.pins.filter((p) => p.workerId !== workerId),
@@ -258,7 +260,7 @@ export function useWorkbench() {
     (name: string): Preset => {
       const preset: Preset = {
         id: nextId(),
-        name: name.trim() || 'Untitled preset',
+        name: name.trim() || t('presets.untitled'),
         savedAt: Date.now(),
         state,
       }
@@ -269,12 +271,12 @@ export function useWorkbench() {
       })
       return preset
     },
-    [state],
+    [state, t],
   )
 
   const loadPreset = useCallback(
     (preset: Preset) => {
-      commit(`Loaded preset "${preset.name}"`, () => preset.state)
+      commit(msg('history.loadedPreset', { name: preset.name }), () => preset.state)
     },
     [commit],
   )
@@ -289,23 +291,20 @@ export function useWorkbench() {
 
   const loadScenario = useCallback(
     (id: ScenarioId) => {
-      commit('Loaded scenario', (current) => scenario(id, current))
+      commit(msg('history.loadedScenario'), (current) => scenario(id, current))
     },
     [commit],
   )
 
   const clearPins = useCallback(() => {
-    commit('Pins cleared', (current) => ({ ...current, pins: [] }))
+    commit(msg('history.pinsCleared'), (current) => ({ ...current, pins: [] }))
   }, [commit])
-
-  const monthLabel = `${MONTH_NAMES[state.settings.month - 1]} ${state.settings.year}`
 
   return {
     state,
     result,
     history: doc.history,
     pointer: doc.pointer,
-    monthLabel,
     presets,
     canUndo: doc.pointer > 0,
     canRedo: doc.pointer < doc.history.length - 1,
@@ -338,4 +337,3 @@ function nextId(): string {
 }
 
 export type Workbench = ReturnType<typeof useWorkbench>
-export type { SolveResult }

@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { useI18n } from '../lib/i18n'
 import type { SolveResult } from '../lib/scheduler'
 import type { Worker } from '../lib/model'
 import { IconCheck } from './icons'
@@ -12,31 +13,32 @@ interface WorkerTableProps {
 }
 
 export function WorkerTable({ result, workers, gap, focusedWorker, onFocus }: WorkerTableProps) {
+  const { t, number } = useI18n()
   const ordered = workers
     .map((w) => ({ worker: w, stats: result.stats.find((s) => s.workerId === w.id) }))
     .filter((row) => row.stats !== undefined)
 
   return (
-    <section className="table-card" aria-label="Worker totals">
+    <section className="table-card" aria-label={t('team.aria')}>
       <div className="section-head">
         <div>
-          <h2 className="section-title">Worker totals</h2>
-          <p className="section-sub">Click a row to highlight that worker on the roster.</p>
+          <h2 className="section-title">{t('team.title')}</h2>
+          <p className="section-sub">{t('team.sub')}</p>
         </div>
         {focusedWorker !== null && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => onFocus(null)}>
-            Clear highlight
+            {t('team.clear')}
           </button>
         )}
       </div>
       <div className="worker-table">
         <div className="wt-row wt-head" aria-hidden="true">
-          <span>Worker</span>
-          <span>Shifts</span>
-          <span>Weekend</span>
-          <span>Thu</span>
-          <span>Wed</span>
-          <span>Min rest</span>
+          <span>{t('table.worker')}</span>
+          <span>{t('table.shifts')}</span>
+          <span>{t('table.weekend')}</span>
+          <span>{t('table.thu')}</span>
+          <span>{t('table.wed')}</span>
+          <span>{t('table.minRest')}</span>
         </div>
         {ordered.map(({ worker, stats }) => {
           if (!stats) return null
@@ -53,7 +55,10 @@ export function WorkerTable({ result, workers, gap, focusedWorker, onFocus }: Wo
               role="button"
               tabIndex={0}
               aria-pressed={focused}
-              aria-label={`${worker.name}: ${stats.total} shifts. ${focused ? 'Clear highlight' : 'Highlight on roster'}`}
+              aria-label={t(focused ? 'team.rowAriaOff' : 'team.rowAriaOn', {
+                name: worker.name,
+                count: number(stats.total),
+              })}
               onClick={() => onFocus(focused ? null : worker.id)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -66,41 +71,41 @@ export function WorkerTable({ result, workers, gap, focusedWorker, onFocus }: Wo
                 <span className="worker-dot" aria-hidden="true" />
                 <span className="wt-name">{worker.name}</span>
                 <span className="wt-tags">
-                  {worker.blockedWeekend && <span className="mini-tag">block</span>}
-                  {worker.wantsWednesday && <span className="mini-tag">wed</span>}
-                  {!worker.include && <span className="mini-tag mini-tag-off">out</span>}
+                  {worker.blockedWeekend && <span className="mini-tag">{t('team.tagBlock')}</span>}
+                  {worker.wantsWednesday && <span className="mini-tag">{t('team.tagWed')}</span>}
+                  {!worker.include && <span className="mini-tag mini-tag-off">{t('team.tagOut')}</span>}
                 </span>
               </span>
-              <span className="wt-cell" data-label="Shifts">
+              <span className="wt-cell" data-label={t('table.shifts')}>
                 <span className="wt-num">
-                  {stats.total}
-                  <span className="wt-target"> / {target}</span>
+                  {number(stats.total)}
+                  <span className="wt-target"> / {number(target)}</span>
                 </span>
                 <span className="wt-meter" aria-hidden="true">
                   <span style={{ width: `${pct}%` }} />
                 </span>
               </span>
-              <span className="wt-cell" data-label="Weekend">
+              <span className="wt-cell" data-label={t('table.weekend')}>
                 <span className="wt-num">
-                  {stats.weekend}
-                  <span className="wt-target"> / {stats.targets.weekend}</span>
+                  {number(stats.weekend)}
+                  <span className="wt-target"> / {number(stats.targets.weekend)}</span>
                 </span>
               </span>
-              <span className="wt-cell" data-label="Thu">
+              <span className="wt-cell" data-label={t('table.thu')}>
                 <span className="wt-num">
-                  {stats.thursday}
-                  <span className="wt-target"> / {stats.targets.thursday}</span>
+                  {number(stats.thursday)}
+                  <span className="wt-target"> / {number(stats.targets.thursday)}</span>
                 </span>
               </span>
-              <span className="wt-cell" data-label="Wed">
+              <span className="wt-cell" data-label={t('table.wed')}>
                 <span className={`wt-num ${worker.wantsWednesday ? (stats.wednesday === 1 ? 'ok' : 'off') : ''}`}>
-                  {stats.wednesday}
+                  {number(stats.wednesday)}
                   {worker.wantsWednesday && stats.wednesday === 1 && <IconCheck size={12} />}
                 </span>
               </span>
-              <span className="wt-cell" data-label="Min rest">
+              <span className="wt-cell" data-label={t('table.minRest')}>
                 <span className={`wt-num tone-${gapTone}`}>
-                  {stats.minRest === null ? '—' : `${stats.minRest}d`}
+                  {stats.minRest === null ? t('common.dash') : t('table.restDaysShort', { count: number(stats.minRest) })}
                 </span>
               </span>
             </div>

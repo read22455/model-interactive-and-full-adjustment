@@ -21,6 +21,12 @@ export interface Worker {
 
 export type GapMode = 2 | 3 | 4
 
+/** Two workers who must not share the same weekend (Friday + Saturday of one week). */
+export interface PairRule {
+  a: string
+  b: string
+}
+
 export interface MonthSettings {
   year: number
   month: number
@@ -29,6 +35,8 @@ export interface MonthSettings {
   /** Minimum rest days between a worker's shifts (3 = the spec default). */
   gap: GapMode
   seed: number
+  /** Weekend separations, added by plain-language rules. */
+  pairs: PairRule[]
 }
 
 export interface Pin {
@@ -45,16 +53,16 @@ export interface WorkbenchState {
 }
 
 export const WORKER_COLORS = [
-  '#2F63E8',
-  '#0E9888',
-  '#C2410C',
-  '#7C3AED',
-  '#BE185D',
-  '#B45309',
-  '#0369A1',
-  '#4D7C0F',
-  '#DB2777',
-  '#5B21B6',
+  '#2C6B4E',
+  '#9C4A2A',
+  '#3A5B9E',
+  '#8A6A18',
+  '#7A3A5E',
+  '#2C6B74',
+  '#A34A3E',
+  '#4E6B25',
+  '#5E4A8C',
+  '#8A5A2B',
 ]
 
 let idCounter = 0
@@ -90,7 +98,7 @@ export function daysInMonth(year: number, month: number): number {
 
 export function defaultState(): WorkbenchState {
   const now = new Date()
-  const names = ['Ada', 'Bruno', 'Chen', 'Dara', 'Emil', 'Faye']
+  const names = ['Karim', 'Yacine', 'Nadia', 'Sami', 'Leïla', 'Daniela']
   return {
     settings: {
       year: now.getFullYear(),
@@ -98,6 +106,7 @@ export function defaultState(): WorkbenchState {
       holidays: [],
       gap: 3,
       seed: 20261211,
+      pairs: [],
     },
     workers: names.map((name, i) => makeWorker(name, i)),
     pins: [],

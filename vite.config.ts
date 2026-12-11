@@ -29,6 +29,9 @@ export default defineConfig({
     host: true,
     allowedHosts: true,
     port: 3000,
+    // The Android project lives inside the repo; without this every Gradle build
+    // reloads the page.
+    watch: { ignored: ['**/android/**', '**/dist/**'] },
   },
   preview: {
     host: true,

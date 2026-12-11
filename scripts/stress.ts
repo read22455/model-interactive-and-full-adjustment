@@ -1,6 +1,7 @@
 import { solve } from '../src/lib/scheduler'
 import { daysInMonth, defaultState, makeWorker, type MonthSettings, type Worker } from '../src/lib/model'
 import { solveYearMonth, yearTotals, yearTSV } from '../src/lib/year'
+import { applyRule, parseSentence } from '../src/lib/plainSpeak'
 import type { SolveResult } from '../src/lib/scheduler'
 
 const DOW_WED = 3
@@ -34,7 +35,7 @@ function worker(index: number, patch: Partial<Worker>): Worker {
 }
 
 function settings(month: number, gap: 2 | 3 | 4, seed: number, holidays: number[] = []): MonthSettings {
-  return { year: YEAR, month, holidays, gap, seed }
+  return { year: YEAR, month, holidays, gap, seed, pairs: [] }
 }
 
 function dowOf(settings: MonthSettings, day: number): number {
@@ -215,7 +216,8 @@ function verify(tag: string, settings: MonthSettings, workers: Worker[], result:
 
   // 13. warnings carry a remedy
   for (const w of result.warnings) {
-    check('every warning explains a remedy', typeof w.remedy === 'string' && w.remedy.length > 12, `${tag}: ${w.code} has no remedy`)
+    check('every warning explains a remedy', typeof w.remedyKey === 'string' && w.remedyKey.startsWith('remedy.'), `${tag}: ${w.code} has no remedy`)
+    check('every warning names a message', typeof w.key === 'string' && w.key.length > 3, `${tag}: ${w.code} has no message key`)
   }
 
   // 14. holiday days are covered
@@ -331,6 +333,102 @@ for (const count of [4, 6, 8]) {
     months.every((m) => m.workers.every((w) => w.daysText === w.days.map((d) => String(d).padStart(2, '0')).join(' - '))),
     'a days-worked string does not match the roster',
   )
+  solves++
+}
+
+// H. weekend separations from plain-language rules
+{
+  const pairs = (a: string, b: string) => [{ a, b }]
+  for (const month of [3, 7, 11]) {
+    const people = [worker(0, {}), worker(1, {}), worker(2, {}), worker(3, {})]
+    const s: MonthSettings = { ...settings(month, 3, 4242), pairs: pairs('w0', 'w1') }
+    const result = solve(s, people, [])
+    const weeks = new Map<number, Set<string>>()
+    for (const w of result.stats) {
+      for (const d of w.days) {
+        if (category(s, d) !== 'weekend') continue
+        const dow = dowOf(s, d)
+        const friday = dow === DOW_SAT ? d - 1 : d
+        const key = Math.floor(friday / 7)
+        if (!weeks.has(key)) weeks.set(key, new Set())
+        weeks.get(key)!.add(w.id)
+      }
+    }
+    const clashes = [...weeks.values()].filter((ids) => ids.has('w0') && ids.has('w1'))
+    check('separated pair never shares a weekend', clashes.length === 0, `month ${month}: ${clashes.length} shared weekends`)
+    check(
+      'separated pair still fills the month',
+      result.coverage.assigned === result.coverage.total,
+      `month ${month}: ${result.coverage.assigned}/${result.coverage.total} days filled`,
+    )
+    solves++
+  }
+
+  // Forced conflict: two workers, a pair rule, nobody can cover the other weekend.
+  const duo = [worker(0, {}), worker(1, {})]
+  const tight: MonthSettings = { ...settings(4, 4, 777), pairs: pairs('w0', 'w1') }
+  const forced = solve(tight, duo, [])
+  check(
+    'a pair that cannot be honoured warns instead of failing silently',
+    forced.coverage.assigned === forced.coverage.total || warnCovers(forced, ['pair-same-weekend', 'uncovered']),
+    'days went uncovered with no warning',
+  )
+  solves++
+}
+
+// I. plain-speak: a sentence becomes the constraints the engine sees
+{
+  const state = defaultState()
+  const spec = parseSentence(
+    'Avoid putting Karim and Yacine on the same weekend this month, and give Nadia Friday off.',
+    state,
+  )
+  const pair = spec.rules.find((r) => r.kind === 'separate')
+  const fridays = spec.rules.find((r) => r.kind === 'day-off')
+  const karim = state.workers.find((w) => w.name === 'Karim')!
+  const yacine = state.workers.find((w) => w.name === 'Yacine')!
+  check(
+    'sentence reads the weekend separation',
+    !!pair && pair.workerIds.includes(karim.id) && pair.workerIds.includes(yacine.id),
+    'the pair rule named the wrong workers',
+  )
+  check(
+    'sentence reads "Nadia Friday off" as her Fridays',
+    !!fridays &&
+      fridays.days.length > 0 &&
+      fridays.days.every((d) => dowOf(state.settings, d) === DOW_FRI),
+    'the day-off rule did not land on Fridays only',
+  )
+
+  let applied = state
+  const undos: ((s: typeof state) => typeof state)[] = []
+  for (const rule of spec.rules) {
+    const next = applyRule(applied, rule)
+    applied = next.state
+    undos.push(next.revert)
+  }
+  const nadia = applied.workers.find((w) => w.name === 'Nadia')!
+  check(
+    'applying the sentence changes the roster settings',
+    nadia.daysOff.some((d) => dowOf(state.settings, d) === DOW_FRI) && applied.settings.pairs.length === 1,
+    'applying the sentence left the state untouched',
+  )
+  check(
+    'undoing every rule restores the original state',
+    undos.reduceRight((s, undo) => undo(s), applied).workers.every((w) => {
+      const before = state.workers.find((b) => b.id === w.id)!
+      return JSON.stringify(before.daysOff) === JSON.stringify(w.daysOff)
+    }),
+    'undo did not restore the original days off',
+  )
+
+  const taken = solve({ ...applied.settings }, applied.workers, applied.pins)
+  const weekendsOf = (id: string) => {
+    const w = taken.stats.find((x) => x.workerId === id)!
+    return w.days.filter((d) => category(applied.settings, d) === 'weekend').map((d) => Math.floor(d / 7))
+  }
+  const shared = weekendsOf(karim.id).filter((k) => weekendsOf(yacine.id).includes(k))
+  check('a spoken separation reaches the engine', shared.length === 0, `${shared.length} shared weekends after applying`)
   solves++
 }
 

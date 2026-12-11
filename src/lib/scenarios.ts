@@ -9,7 +9,7 @@ export const SCENARIO_IDS = ['clinic', 'retail', 'cafe'] as const
 export type ScenarioId = (typeof SCENARIO_IDS)[number]
 
 export function scenario(id: ScenarioId, base: WorkbenchState): WorkbenchState {
-  const names = ['Ada', 'Bruno', 'Chen', 'Dara', 'Emil', 'Faye', 'Gus', 'Hana']
+  const names = ['Karim', 'Yacine', 'Nadia', 'Sami', 'Leïla', 'Daniela', 'Gus', 'Hana']
   const withNames = (patches: Partial<Worker>[]) =>
     names.slice(0, patches.length).map((n, i) => build(n, i, patches[i]))
 

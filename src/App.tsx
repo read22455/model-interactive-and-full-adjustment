@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useWorkbench } from './hooks/useWorkbench'
 import { TopBar } from './components/TopBar'
-import { Hero } from './components/Hero'
+import { PlainSpeak } from './components/PlainSpeak'
 import { MetricsStrip } from './components/MetricsStrip'
 import { CalendarGrid } from './components/CalendarGrid'
 import { DayDetail } from './components/DayDetail'
@@ -13,7 +13,19 @@ import { AppNav, type WorkbenchTab } from './components/AppNav'
 import { YearView } from './components/YearView'
 import { IconClose } from './components/icons'
 import { copyTSV, downloadCSV, monthFileSlug } from './lib/exporters'
-import { MONTH_NAMES } from './lib/model'
+import type { WorkbenchState } from './lib/model'
+import { applyRule, type SpokenRule } from './lib/plainSpeak'
+import { msg, useI18n } from './lib/i18n'
+import type { MsgSpec } from './lib/message'
+import { play, setSoundEnabled, soundEnabled } from './lib/sound'
+
+interface LiveRule {
+  id: string
+  label: MsgSpec
+  detail: MsgSpec
+  kind: SpokenRule['kind']
+  revert: (state: WorkbenchState) => WorkbenchState
+}
 
 function prefersReducedMotion() {
   return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -25,14 +37,82 @@ function isCompact() {
 
 export default function App() {
   const wb = useWorkbench()
+  const { t, number, monthYear, plain } = useI18n()
   const [selectedDay, setSelectedDay] = useState<number | null>(null)
   const [focusedWorker, setFocusedWorker] = useState<string | null>(null)
   const [presetsOpen, setPresetsOpen] = useState(false)
   const [dockOpen, setDockOpen] = useState(false)
   const [tab, setTab] = useState<WorkbenchTab>('roster')
   const [toast, setToast] = useState<string | null>(null)
+  const [live, setLive] = useState<LiveRule[]>([])
+  const [spokenStatus, setSpokenStatus] = useState<string | null>(null)
+  const [soundOn, setSoundOn] = useState(soundEnabled)
 
+  const monthLabel = monthYear(wb.state.settings.year, wb.state.settings.month)
   const notify = useCallback((message: string) => setToast(message), [])
+
+  /** Tactile tick on every real control, so taps feel physical on a phone. */
+  useEffect(() => {
+    const onClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      const control = target?.closest('button, [role="button"], .day-cell, .nav-tab, .example-chip')
+      if (!control || control.getAttribute('data-silent') === 'true' || control.hasAttribute('disabled')) return
+      play('tap')
+    }
+    document.addEventListener('click', onClick)
+    return () => document.removeEventListener('click', onClick)
+  }, [])
+
+  const applySpoken = useCallback(
+    (rules: SpokenRule[]) => {
+      let sim = wb.state
+      const added: LiveRule[] = []
+      for (const rule of rules) {
+        const next = applyRule(sim, rule)
+        added.push({
+          id: `${rule.id}-${Math.random().toString(36).slice(2, 8)}`,
+          label: rule.label,
+          detail: rule.detail,
+          kind: rule.kind,
+          revert: next.revert,
+        })
+        sim = next.state
+      }
+      wb.commit(rules.length === 1 ? msg('history.ruleApplied') : msg('history.rulesApplied', { count: rules.length }), () => sim)
+      setLive((prev) => [...prev, ...added])
+      play('apply')
+      setSpokenStatus(
+        rules.length === 1
+          ? t('speak.appliedOne', { label: t(rules[0].label.key, rules[0].label.params) })
+          : t('speak.appliedMany', { count: number(rules.length) }),
+      )
+    },
+    [wb, t, number],
+  )
+
+  const revertRule = useCallback(
+    (id: string) => {
+      const item = live.find((r) => r.id === id)
+      if (!item) return
+      wb.commit(msg('history.ruleUndone'), (current) => item.revert(current))
+      setLive((prev) => prev.filter((r) => r.id !== id))
+      play('undo')
+      setSpokenStatus(t('speak.removed', { label: t(item.label.key, item.label.params) }))
+    },
+    [live, wb, t],
+  )
+
+  const toggleSound = useCallback(() => {
+    const next = !soundOn
+    setSoundOn(next)
+    setSoundEnabled(next)
+  }, [soundOn])
+
+  // Rules are written against one month's dates; a new month starts clean.
+  useEffect(() => {
+    setLive([])
+    setSpokenStatus(null)
+  }, [wb.state.settings.year, wb.state.settings.month])
 
   useEffect(() => {
     if (toast === null) return
@@ -103,6 +183,11 @@ export default function App() {
     }, 350)
   }, [scrollTo])
 
+  const rerollWithNotice = useCallback(() => {
+    wb.reroll()
+    notify(t('notice.rerolled'))
+  }, [wb, notify, t])
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
@@ -120,8 +205,7 @@ export default function App() {
       if (typing || event.metaKey || event.ctrlKey || event.altKey) return
       if (event.key === 'r' || event.key === 'R') {
         event.preventDefault()
-        wb.reroll()
-        notify('Seed rerolled — same rules, new draw.')
+        rerollWithNotice()
       } else if (event.key === 'z') {
         event.preventDefault()
         wb.undo()
@@ -132,16 +216,18 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [wb, notify])
+  }, [wb, rerollWithNotice])
+
+  const exportText = { t, monthYear: monthLabel }
 
   const handleCopy = async () => {
-    const ok = await copyTSV(wb.state, wb.result)
-    notify(ok ? 'Output table copied — paste straight into Excel.' : 'Copy was blocked; use Download CSV.')
+    const ok = await copyTSV(wb.state, wb.result, exportText)
+    notify(ok ? t('notice.copied') : t('notice.copyBlocked'))
   }
 
   const handleDownload = () => {
-    downloadCSV(wb.state, wb.result)
-    notify(`Downloaded ${monthFileSlug(wb.state.settings)}.csv`)
+    downloadCSV(wb.state, wb.result, exportText)
+    notify(t('notice.downloaded', { file: `${monthFileSlug(wb.state.settings)}.csv` }))
   }
 
   const jumpToDay = (day: number) => {
@@ -149,9 +235,7 @@ export default function App() {
     setSelectedDay(day)
     scrollTo(day === 1 ? 'workbench' : 'param-dock')
     window.setTimeout(() => {
-      const cell = document.querySelector<HTMLElement>(
-        `.day-cell[aria-label^="${MONTH_NAMES[wb.state.settings.month - 1].slice(0, 3)}"]`,
-      )
+      const cell = document.querySelector<HTMLElement>(`.day-cell[data-day="${day}"]`)
       cell?.focus({ preventScroll: true })
     }, 0)
   }
@@ -161,40 +245,44 @@ export default function App() {
   return (
     <div className="app" data-tab={tab}>
       <TopBar
-        monthLabel={wb.monthLabel}
+        monthLabel={monthLabel}
         canUndo={wb.canUndo}
         canRedo={wb.canRedo}
         onUndo={wb.undo}
         onRedo={wb.redo}
         onShiftMonth={wb.shiftMonth}
-        onReroll={() => {
-          wb.reroll()
-          notify('Seed rerolled — same rules, new draw.')
-        }}
+        onReroll={rerollWithNotice}
         onOpenPresets={() => setPresetsOpen(true)}
         onCopy={handleCopy}
         onDownload={handleDownload}
         onOpenDock={() => setDockOpen(true)}
+        soundOn={soundOn}
+        onToggleSound={toggleSound}
       />
 
       <main className="page">
-        <Hero
-          monthLabel={wb.monthLabel}
+        <PlainSpeak
+          state={wb.state}
+          monthLabel={monthLabel}
           coverage={wb.result.coverage}
           workerCount={wb.state.workers.filter((w) => w.include).length}
           issueCount={issueCount}
+          applied={live}
+          status={spokenStatus}
+          onApply={applySpoken}
+          onRevert={revertRule}
           onOpenWorkbench={openWorkbench}
         />
 
         <div className="workbench" id="workbench">
-          <aside className={`dock-column ${dockOpen ? 'is-sheet-open' : ''}`} aria-label="Parameters">
+          <aside className={`dock-column ${dockOpen ? 'is-sheet-open' : ''}`} aria-label={t('dock.title')}>
             <div className="sheet-head">
-              <span>Parameters</span>
+              <span>{t('dock.title')}</span>
               <button
                 type="button"
                 className="icon-btn"
                 onClick={() => setDockOpen(false)}
-                aria-label="Close parameters"
+                aria-label={t('dock.close')}
               >
                 <IconClose />
               </button>
@@ -208,13 +296,10 @@ export default function App() {
               onWorker={(id, patch, label, key) => wb.updateWorker(id, patch, label, key)}
               onAddWorker={wb.addWorker}
               onRemoveWorker={wb.removeWorker}
-              onReroll={() => {
-                wb.reroll()
-                notify('Seed rerolled — same rules, new draw.')
-              }}
+              onReroll={rerollWithNotice}
               onClearPins={() => {
                 wb.clearPins()
-                notify('Pins cleared — the model re-solved freely.')
+                notify(t('notice.pinsCleared'))
               }}
             />
           </aside>
@@ -222,7 +307,7 @@ export default function App() {
             <div className="sheet-backdrop" onClick={() => setDockOpen(false)} aria-hidden="true" />
           )}
 
-          <section className="canvas" aria-label="Roster canvas">
+          <section className="canvas" aria-label={t('canvas.aria')}>
             <div className="tab-panel" data-panel="roster">
               <MetricsStrip
                 result={wb.result}
@@ -241,19 +326,20 @@ export default function App() {
                     day={selectedDay}
                     gap={wb.state.settings.gap}
                     pins={wb.state.pins}
-                    monthLabel={wb.monthLabel}
+                    monthLabel={monthLabel}
                     onAssign={(day, workerId) => {
                       wb.pinDay(day, workerId)
-                      const name = wb.state.workers.find((w) => w.id === workerId)?.name
+                      play('tap')
+                      const worker = workerId ? wb.state.workers.find((w) => w.id === workerId) : null
                       notify(
-                        workerId
-                          ? `Day ${day} pinned to ${name ?? 'a worker'}.`
-                          : `Day ${day} kept open.`,
+                        worker
+                          ? t('notice.pinned', { day: number(day), name: worker.name })
+                          : t('notice.keptOpen', { day: number(day) }),
                       )
                     }}
                     onUnpin={(day) => {
                       wb.unpinDay(day)
-                      notify(`Day ${day} released — free to re-solve.`)
+                      notify(t('notice.released', { day: number(day) }))
                     }}
                     onClose={() => setSelectedDay(null)}
                   />
@@ -270,7 +356,7 @@ export default function App() {
                 workers={wb.state.workers}
                 year={wb.state.settings.year}
                 month={wb.state.settings.month}
-                monthLabel={wb.monthLabel}
+                monthLabel={monthLabel}
                 pins={wb.state.pins}
                 selectedDay={selectedDay}
                 focusedWorker={focusedWorker}
@@ -324,12 +410,10 @@ export default function App() {
         </div>
 
         <footer className="page-foot">
-          <span>
-            Shift Workbench · {wb.monthLabel} · seed {wb.state.settings.seed}
-          </span>
-          <span>
-            Shortcuts: <kbd>R</kbd> reroll · <kbd>Z</kbd> undo · <kbd>Shift</kbd>+<kbd>Z</kbd> redo ·{' '}
-            <kbd>Esc</kbd> close
+          <span>{t('foot.line', { month: monthLabel, seed: plain(wb.state.settings.seed) })}</span>
+          <span className="foot-keys">
+            {t('foot.shortcuts')} <kbd>R</kbd> {t('foot.reroll')} <kbd>Z</kbd> {t('foot.undo')}{' '}
+            <kbd>Shift</kbd>+<kbd>Z</kbd> {t('foot.redo')} <kbd>Esc</kbd> {t('foot.close')}
           </span>
         </footer>
       </main>
@@ -348,19 +432,19 @@ export default function App() {
         onClose={() => setPresetsOpen(false)}
         onSave={(name) => {
           wb.savePreset(name)
-          notify(`Preset "${name}" saved.`)
+          notify(t('notice.presetSaved', { name }))
         }}
         onLoad={(preset) => {
           wb.loadPreset(preset)
-          notify(`Loaded preset "${preset.name}".`)
+          notify(t('notice.presetLoaded', { name: preset.name }))
         }}
         onDelete={(id) => {
           wb.deletePreset(id)
-          notify('Preset deleted.')
+          notify(t('notice.presetDeleted'))
         }}
         onScenario={(id) => {
           wb.loadScenario(id)
-          notify('Starter scenario loaded.')
+          notify(t('notice.scenarioLoaded'))
         }}
       />
 

@@ -6,7 +6,8 @@ import {
   type Category,
   type DayInfo,
 } from './month'
-import type { MonthSettings, Pin, Worker } from './model'
+import type { MonthSettings, PairRule, Pin, Worker } from './model'
+import type { MsgKey, Params } from './i18n'
 
 export interface WorkerStats {
   workerId: string
@@ -33,9 +34,11 @@ export interface WorkerTarget {
 export interface Warning {
   code: string
   severity: 'error' | 'warn' | 'info'
-  message: string
-  /** Plain language: the one change that clears this warning. */
-  remedy: string
+  /** Catalog key for the sentence the manager reads. */
+  key: MsgKey
+  params?: Params
+  /** Catalog key for the one change that clears this warning. */
+  remedyKey: MsgKey
   day?: number
   workerId?: string
 }
@@ -69,6 +72,42 @@ interface Ctx {
   rest: number
   rng: () => number
   warnings: Warning[]
+  /** Weekend separations from plain-language rules. */
+  pairs: PairRule[]
+  /** Week row per day, Monday-first, so Friday and Saturday of one weekend match. */
+  weekSlot: number[]
+}
+
+function weekSlots(year: number, month: number, total: number): number[] {
+  const firstDow = new Date(Date.UTC(year, month - 1, 1)).getUTCDay()
+  const offset = (firstDow + 6) % 7
+  return Array.from({ length: total }, (_, i) => Math.floor((i + offset) / 7))
+}
+
+function partnersOf(pairs: PairRule[], workerId: string): string[] {
+  const out: string[] = []
+  for (const p of pairs) {
+    if (p.a === workerId) out.push(p.b)
+    else if (p.b === workerId) out.push(p.a)
+  }
+  return out
+}
+
+/** True when handing `day` to this worker puts them on a weekend with a separated partner. */
+function pairBlocked(ctx: Ctx, workerId: string, day: number, ignoreDay?: number): boolean {
+  if (ctx.pairs.length === 0) return false
+  if (catOf(ctx, day) !== 'weekend') return false
+  const partners = partnersOf(ctx.pairs, workerId)
+  if (partners.length === 0) return false
+  const slot = ctx.weekSlot[day - 1]
+  for (const pid of partners) {
+    for (const d of daysOf(ctx, pid)) {
+      if (d === day || d === ignoreDay) continue
+      if (ctx.weekSlot[d - 1] !== slot) continue
+      if (catOf(ctx, d) === 'weekend') return true
+    }
+  }
+  return false
 }
 
 function mulberry32(seed: number): () => number {
@@ -83,39 +122,43 @@ function mulberry32(seed: number): () => number {
 }
 
 /** Every warning names the one change that clears it. */
-const REMEDIES: Record<string, string> = {
-  'holiday-out-of-range': 'Type a day that exists in the month, or clear the holiday field.',
-  'no-workers': 'Turn on "Include" for at least one worker in the team list.',
-  'excluded-fixed': 'Include this worker this month, or clear their fixed dates.',
-  'fixed-on-dayoff': `Remove the date from the worker's days off, or take it out of their fixed dates.`,
-  'fixed-duplicate': 'Only one worker can hold a fixed date: clear it on the other worker.',
-  'count-impossible': 'Lower the fixed working days, or clear a few days off for this worker.',
-  'count-gap-impossible': 'Lower the fixed working days, switch the rest rule to 2 days, or clear days off.',
-  'worker-full-off': 'Clear days off for this worker, or exclude them this month.',
-  'pin-displaced': 'Move the pin to another day, or clear the fixed date or days off that clash with it.',
-  'block-unavailable': 'Allow the Thursday, or clear the days off that block its Saturday and Wednesday.',
-  'block-incomplete': 'Move the Thursday, or clear the days off that stop the Saturday and Wednesday from joining.',
-  'thu-quota-unmet': 'Lower the Thursday quota, or clear days off so a Thursday can fit.',
-  'weekend-quota-unmet': 'Lower the weekend quota, or clear days off that rule out a Friday or Saturday.',
-  uncovered: 'Include another worker, or clear days off until someone is free on this day.',
-  'gap-relaxed': 'Allow a 2-day rest gap, or free a nearby day by clearing days off.',
-  'wednesday-unmet': 'Free a Wednesday by clearing a days off or lowering a fixed count, then reroll.',
-  'fixed-restored': 'Remove the days off that clash with the fixed date; the date cannot move.',
-  'total-spread': 'Allow a 2-day rest gap so one more shift can move, or set fixed counts for both workers.',
-  'count-unmet': 'Lower the fixed working days, switch the rest rule to 2 days, or clear days off.',
-  'gap-broken': 'Allow a 2-day rest gap, or clear a day off so the shifts can be spread out.',
-  'wednesday-extra': 'Clear a days off or lower a fixed count so this worker keeps only their one Wednesday.',
-  'block-missing': 'Give the worker their Saturday and Wednesday, or take the Thursday away.',
-  'weekend-spread': 'Allow a 2-day rest gap so a weekend day can move to the worker with fewer.',
-  'thursday-spread': 'Allow a 2-day rest gap so a Thursday can move to the worker with fewer.',
+const REMEDY_BY_CODE: Record<string, MsgKey> = {
+  'holiday-out-of-range': 'remedy.holidayOutOfRange',
+  'no-workers': 'remedy.noWorkers',
+  'excluded-fixed': 'remedy.excludedFixed',
+  'fixed-on-dayoff': 'remedy.fixedOnDayOff',
+  'fixed-duplicate': 'remedy.fixedDuplicate',
+  'count-impossible': 'remedy.countImpossible',
+  'count-gap-impossible': 'remedy.countGapImpossible',
+  'worker-full-off': 'remedy.workerFullOff',
+  'pin-displaced': 'remedy.pinDisplaced',
+  'block-unavailable': 'remedy.blockUnavailable',
+  'block-incomplete': 'remedy.blockIncomplete',
+  'thu-quota-unmet': 'remedy.thuQuotaUnmet',
+  'weekend-quota-unmet': 'remedy.weekendQuotaUnmet',
+  uncovered: 'remedy.uncovered',
+  'gap-relaxed': 'remedy.gapRelaxed',
+  'wednesday-unmet': 'remedy.wednesdayUnmet',
+  'fixed-restored': 'remedy.fixedRestored',
+  'total-spread': 'remedy.totalSpread',
+  'count-unmet': 'remedy.countUnmet',
+  'gap-broken': 'remedy.gapBroken',
+  'wednesday-extra': 'remedy.wednesdayExtra',
+  'block-missing': 'remedy.blockMissing',
+  'weekend-spread': 'remedy.weekendSpread',
+  'thursday-spread': 'remedy.thursdaySpread',
+  'pair-same-weekend': 'remedy.pairSameWeekend',
+  'pair-worker-missing': 'remedy.pairWorkerMissing',
 }
 
-type WarningDraft = Omit<Warning, 'remedy'> & { remedy?: string }
+const DEFAULT_REMEDY: MsgKey = 'remedy.default'
+
+type WarningDraft = Omit<Warning, 'remedyKey'> & { remedyKey?: MsgKey }
 
 function warn(ctx: Ctx, w: WarningDraft) {
   const key = `${w.code}|${w.day ?? ''}|${w.workerId ?? ''}`
   if (ctx.warnings.some((x) => `${x.code}|${x.day ?? ''}|${x.workerId ?? ''}` === key)) return
-  ctx.warnings.push({ ...w, remedy: w.remedy ?? REMEDIES[w.code] ?? 'Adjust the worker settings named in this note and reroll.' })
+  ctx.warnings.push({ ...w, remedyKey: w.remedyKey ?? REMEDY_BY_CODE[w.code] ?? DEFAULT_REMEDY })
 }
 
 function restBetween(a: number, b: number): number {
@@ -186,6 +229,8 @@ export function solve(settings: MonthSettings, workers: Worker[], pins: Pin[]): 
     rest: settings.gap,
     rng: mulberry32(settings.seed),
     warnings: [],
+    pairs: settings.pairs ?? [],
+    weekSlot: weekSlots(settings.year, settings.month, allDays.length),
   }
 
   validate(ctx, settings, workers)
@@ -211,6 +256,7 @@ export function solve(settings: MonthSettings, workers: Worker[], pins: Pin[]): 
   balanceTotals(ctx, targets)
   balanceTotals(ctx, targets)
   verifyFixedDates(ctx, workers)
+  verifyPairs(ctx)
   const stats = buildStats(ctx, targets, blocks)
   finalizeWarnings(ctx, stats, blocks)
 
@@ -244,7 +290,8 @@ function validate(ctx: Ctx, settings: MonthSettings, workers: Worker[]) {
       warn(ctx, {
         code: 'holiday-out-of-range',
         severity: 'info',
-        message: `Holiday ${h} is not a day of this month and was ignored.`,
+        key: 'warn.holidayOutOfRange',
+        params: { day: h },
       })
     }
   }
@@ -252,7 +299,7 @@ function validate(ctx: Ctx, settings: MonthSettings, workers: Worker[]) {
     warn(ctx, {
       code: 'no-workers',
       severity: 'error',
-      message: 'No workers are included, so no day can be covered.',
+      key: 'warn.noWorkers',
     })
   }
   for (const w of workers) {
@@ -262,7 +309,8 @@ function validate(ctx: Ctx, settings: MonthSettings, workers: Worker[]) {
           code: 'excluded-fixed',
           severity: 'info',
           workerId: w.id,
-          message: `${w.name} is excluded this month; their fixed dates are ignored.`,
+          key: 'warn.excludedFixed',
+          params: { name: w.name },
         })
       }
       continue
@@ -275,7 +323,8 @@ function validate(ctx: Ctx, settings: MonthSettings, workers: Worker[]) {
           severity: 'error',
           day: d,
           workerId: w.id,
-          message: `${w.name} has fixed date ${d} inside their days off.`,
+          key: 'warn.fixedOnDayOff',
+          params: { name: w.name, day: d },
         })
       }
       const holder = fixedSeen.get(d)
@@ -286,7 +335,8 @@ function validate(ctx: Ctx, settings: MonthSettings, workers: Worker[]) {
           severity: 'error',
           day: d,
           workerId: w.id,
-          message: `Day ${d} is a fixed date for both ${other?.name ?? 'another worker'} and ${w.name}; only the first keeps it.`,
+          key: 'warn.fixedDuplicate',
+          params: { day: d, other: other?.name ?? '—', name: w.name },
         })
       } else {
         fixedSeen.set(d, w.id)
@@ -297,7 +347,8 @@ function validate(ctx: Ctx, settings: MonthSettings, workers: Worker[]) {
         code: 'count-impossible',
         severity: 'error',
         workerId: w.id,
-        message: `${w.name} cannot work ${w.fixedCount} days with ${w.daysOff.length} day(s) off in a ${total}-day month.`,
+        key: 'warn.countImpossible',
+        params: { name: w.name, count: w.fixedCount, off: w.daysOff.length, total },
       })
     }
     if (w.fixedCount !== null) {
@@ -307,7 +358,8 @@ function validate(ctx: Ctx, settings: MonthSettings, workers: Worker[]) {
           code: 'count-gap-impossible',
           severity: 'error',
           workerId: w.id,
-          message: `${w.name} cannot work ${w.fixedCount} days with a ${ctx.rest}-day rest rule; at most ${maxShifts} fit this month.`,
+          key: 'warn.countGapImpossible',
+          params: { name: w.name, count: w.fixedCount, rest: ctx.rest, max: maxShifts },
         })
       }
     }
@@ -316,7 +368,8 @@ function validate(ctx: Ctx, settings: MonthSettings, workers: Worker[]) {
         code: 'worker-full-off',
         severity: 'error',
         workerId: w.id,
-        message: `${w.name} has every day off; no shift can be placed.`,
+        key: 'warn.workerFullOff',
+        params: { name: w.name },
       })
     }
   }
@@ -343,7 +396,8 @@ function assignPins(ctx: Ctx, pins: Pin[]) {
           severity: 'warn',
           day: pin.day,
           workerId: pin.workerId,
-          message: `Day ${pin.day} was a fixed date for ${prev.name}; the pinned assignment replaced it.`,
+          key: 'warn.pinDisplaced',
+          params: { day: pin.day, name: prev.name },
         })
       }
     }
@@ -396,7 +450,8 @@ function planBlocks(ctx: Ctx, thursdays: number[]): BlockInfo[] {
         code: 'block-unavailable',
         severity: 'warn',
         workerId: w.id,
-        message: `${w.name} accepts blocked weekends but no Thursday had a free Saturday and Wednesday for a block.`,
+        key: 'warn.blockUnavailable',
+        params: { name: w.name },
       })
     }
   }
@@ -449,7 +504,8 @@ function placeBlock(ctx: Ctx, w: Worker, thursday: number): BlockInfo {
         severity: 'warn',
         day: sat,
         workerId: w.id,
-        message: `${w.name}'s block on ${thursday} is missing Saturday ${sat} (already taken or a day off).`,
+        key: 'warn.blockMissingSatTaken',
+        params: { name: w.name, thu: thursday, sat },
       })
     }
   } else if (sat <= total) {
@@ -459,7 +515,8 @@ function placeBlock(ctx: Ctx, w: Worker, thursday: number): BlockInfo {
       severity: 'warn',
       day: sat,
       workerId: w.id,
-      message: `${w.name}'s block on ${thursday} is missing Saturday ${sat} (not a weekend day).`,
+      key: 'warn.blockMissingSatNotWeekend',
+      params: { name: w.name, thu: thursday, sat },
     })
   }
 
@@ -477,9 +534,13 @@ function placeBlock(ctx: Ctx, w: Worker, thursday: number): BlockInfo {
         severity: 'warn',
         day: wed,
         workerId: w.id,
-        message: `${w.name}'s block on ${thursday} is missing Wednesday ${wed} (${
-          wedDay.category !== 'other' ? 'a holiday counts as a weekend day' : 'already taken or a day off'
-        }).`,
+        key: 'warn.blockMissingWed',
+        params: {
+          name: w.name,
+          thu: thursday,
+          wed,
+          reason: wedDay.category !== 'other' ? 'holiday' : 'taken',
+        },
       })
     }
   }
@@ -518,7 +579,8 @@ function applyQuotas(ctx: Ctx, weekends: number[], thursdays: number[], blocks: 
         code: 'thu-quota-unmet',
         severity: 'warn',
         workerId: w.id,
-        message: `${w.name} asked for ${w.thuQuota} Thursday(s); only ${placed} could be placed.`,
+        key: 'warn.thuQuotaUnmet',
+        params: { name: w.name, quota: w.thuQuota, placed },
       })
     }
   }
@@ -584,7 +646,8 @@ function applyQuotas(ctx: Ctx, weekends: number[], thursdays: number[], blocks: 
         code: 'weekend-quota-unmet',
         severity: 'warn',
         workerId: w.id,
-        message: `${w.name} asked for ${w.weekendQuota} weekend day(s); only ${placed} fit the gap rule.`,
+        key: 'warn.weekendQuotaUnmet',
+        params: { name: w.name, quota: w.weekendQuota, placed },
       })
     }
   }
@@ -667,6 +730,7 @@ function candidateEligible(
   ignoreGap: boolean,
 ): boolean {
   if (w.daysOff.includes(day)) return false
+  if (pairBlocked(ctx, w.id, day)) return false
   const cat = catOf(ctx, day)
   if (cat === 'thursday' && w.blockedWeekend) {
     // A blocked-weekend worker only receives Thursdays as part of a block.
@@ -758,7 +822,10 @@ function fillRelaxed(ctx: Ctx, targets: Map<string, WorkerTarget>) {
     if (candidates.length === 0) {
       // Last resort: relax the Wednesday-one-per-Y-worker rule too.
       candidates = ctx.workers.filter(
-        (w) => !w.daysOff.includes(day) && !(w.blockedWeekend && catOf(ctx, day) === 'thursday'),
+        (w) =>
+          !w.daysOff.includes(day) &&
+          !(w.blockedWeekend && catOf(ctx, day) === 'thursday') &&
+          !pairBlocked(ctx, w.id, day),
       )
     }
     if (candidates.length === 0) {
@@ -766,7 +833,8 @@ function fillRelaxed(ctx: Ctx, targets: Map<string, WorkerTarget>) {
         code: 'uncovered',
         severity: 'error',
         day,
-        message: `Day ${day} has no available worker (everyone is off or excluded).`,
+        key: 'warn.uncovered',
+        params: { day },
       })
       continue
     }
@@ -790,7 +858,8 @@ function fillRelaxed(ctx: Ctx, targets: Map<string, WorkerTarget>) {
         severity: 'warn',
         day,
         workerId: pick.id,
-        message: `Day ${day} needed a ${rest}-day gap for ${ctx.byId.get(pick.id)?.name ?? 'a worker'} — below the ${ctx.rest}-day rule.`,
+        key: 'warn.gapRelaxed',
+        params: { day, rest, name: ctx.byId.get(pick.id)?.name ?? '—', rule: ctx.rest },
       })
     }
   }
@@ -818,6 +887,8 @@ function swapAllowed(ctx: Ctx, dayA: number, dayB: number): SwapCheck {
   if (!gapOk(ctx, b, dayA, ctx.rest, dayB)) return { ok: false, reason: 'gap' }
   if (wa.blockedWeekend && catOf(ctx, dayB) === 'thursday') return { ok: false, reason: 'blocked Thursday' }
   if (wb.blockedWeekend && catOf(ctx, dayA) === 'thursday') return { ok: false, reason: 'blocked Thursday' }
+  if (pairBlocked(ctx, a, dayB, dayA)) return { ok: false, reason: 'weekend pair' }
+  if (pairBlocked(ctx, b, dayA, dayB)) return { ok: false, reason: 'weekend pair' }
   return { ok: true }
 }
 
@@ -882,6 +953,7 @@ function moveAllowed(ctx: Ctx, day: number, toWorkerId: string): boolean {
   if (fromW.fixedDates.includes(day)) return false
   if (toW.daysOff.includes(day)) return false
   if (!gapOk(ctx, toWorkerId, day, ctx.rest)) return false
+  if (pairBlocked(ctx, toWorkerId, day)) return false
   const isWed = ctx.days[day - 1].dow === DOW_WEDNESDAY
   if (toW.blockedWeekend && catOf(ctx, day) === 'thursday') return false
   if (isWed && toW.wantsWednesday && daysOf(ctx, toW.id).some((d) => ctx.days[d - 1].dow === DOW_WEDNESDAY)) {
@@ -935,7 +1007,8 @@ function repairFairness(ctx: Ctx, targets: Map<string, WorkerTarget>, cat: 'week
       warn(ctx, {
         code: cat === 'weekend' ? 'weekend-spread' : 'thursday-spread',
         severity: 'warn',
-        message: `${cat === 'weekend' ? 'Weekend' : 'Thursday'} days differ by more than one between ${over.name} and ${under.name}; no rule-safe swap was left.`,
+        key: 'warn.spread',
+        params: { cat: cat === 'weekend' ? 'weekend' : 'thursday', over: over.name, under: under.name },
       })
       return
     }
@@ -977,7 +1050,8 @@ function wednesdayPostPass(ctx: Ctx, targets: Map<string, WorkerTarget>) {
         code: 'wednesday-unmet',
         severity: 'warn',
         workerId: y.id,
-        message: `${y.name} asked for a Wednesday but no safe swap could give one.`,
+        key: 'warn.wednesdayUnmet',
+        params: { name: y.name },
       })
     }
   }
@@ -1201,6 +1275,45 @@ function optimizeSpacing(ctx: Ctx) {
   }
 }
 
+function verifyPairs(ctx: Ctx) {
+  if (ctx.pairs.length === 0) return
+  for (const p of ctx.pairs) {
+    const a = ctx.byId.get(p.a)
+    const b = ctx.byId.get(p.b)
+    if (!a || !b) {
+      warn(ctx, {
+        code: 'pair-worker-missing',
+        severity: 'warn',
+        key: 'warn.pairWorkerMissing',
+      })
+      continue
+    }
+    const byWeek = new Map<number, { day: number; name: string }>()
+    for (const [id, name] of [
+      [a.id, a.name],
+      [b.id, b.name],
+    ] as const) {
+      for (const d of daysOf(ctx, id)) {
+        if (catOf(ctx, d) !== 'weekend') continue
+        const slot = ctx.weekSlot[d - 1]
+        const held = byWeek.get(slot)
+        if (!held) {
+          byWeek.set(slot, { day: d, name })
+          continue
+        }
+        warn(ctx, {
+          code: 'pair-same-weekend',
+          severity: 'warn',
+          day: d,
+          workerId: id,
+          key: 'warn.pairSameWeekend',
+          params: { name, other: held.name, day: held.day },
+        })
+      }
+    }
+  }
+}
+
 function verifyFixedDates(ctx: Ctx, workers: Worker[]) {
   for (const w of workers) {
     if (!w.include) continue
@@ -1215,7 +1328,8 @@ function verifyFixedDates(ctx: Ctx, workers: Worker[]) {
         severity: 'warn',
         day: d,
         workerId: w.id,
-        message: `Fixed date ${d} for ${w.name} was restored after balancing.`,
+        key: 'warn.fixedRestored',
+        params: { day: d, name: w.name },
       })
       if (holder) void holder
     }
@@ -1273,7 +1387,13 @@ function finalizeWarnings(ctx: Ctx, stats: WorkerStats[], blocks: BlockInfo[]) {
     warn(ctx, {
       code: 'total-spread',
       severity: 'warn',
-      message: `${ctx.byId.get(max.workerId)?.name} works ${max.total} shifts and ${ctx.byId.get(min.workerId)?.name} ${min.total}; the gap rule blocked every safe transfer.`,
+      key: 'warn.totalSpread',
+      params: {
+        over: ctx.byId.get(max.workerId)?.name ?? '—',
+        overCount: max.total,
+        under: ctx.byId.get(min.workerId)?.name ?? '—',
+        underCount: min.total,
+      },
       workerId: max.workerId,
     })
   }
@@ -1285,7 +1405,8 @@ function finalizeWarnings(ctx: Ctx, stats: WorkerStats[], blocks: BlockInfo[]) {
         code: 'count-unmet',
         severity: 'warn',
         workerId: w.id,
-        message: `${w.name} was set to ${s.targets.total} day(s) but the roster has ${s.total}.`,
+        key: 'warn.countUnmet',
+        params: { name: w.name, target: s.targets.total, actual: s.total },
       })
     }
     if (s.targets.weekendExact && s.weekend !== s.targets.weekend) {
@@ -1293,7 +1414,8 @@ function finalizeWarnings(ctx: Ctx, stats: WorkerStats[], blocks: BlockInfo[]) {
         code: 'weekend-quota-unmet',
         severity: 'warn',
         workerId: w.id,
-        message: `${w.name} was set to ${s.targets.weekend} weekend day(s) but the roster has ${s.weekend}.`,
+        key: 'warn.weekendTargetMissed',
+        params: { name: w.name, target: s.targets.weekend, actual: s.weekend },
       })
     }
     if (s.minRest !== null && s.minRest < ctx.rest) {
@@ -1301,7 +1423,13 @@ function finalizeWarnings(ctx: Ctx, stats: WorkerStats[], blocks: BlockInfo[]) {
         code: 'gap-broken',
         severity: 'warn',
         workerId: w.id,
-        message: `${w.name} has shifts ${s.minRest === 0 ? 'on consecutive days' : `${s.minRest} rest day(s) apart`} — closer than the ${ctx.rest}-day gap.`,
+        key: 'warn.gapBroken',
+        params: {
+          name: w.name,
+          gap: s.minRest === 0 ? 'consecutive' : 'spaced',
+          rest: s.minRest,
+          rule: ctx.rest,
+        },
       })
     }
     if (s.wednesday > 1 && w.wantsWednesday) {
@@ -1309,7 +1437,8 @@ function finalizeWarnings(ctx: Ctx, stats: WorkerStats[], blocks: BlockInfo[]) {
         code: 'wednesday-extra',
         severity: 'warn',
         workerId: w.id,
-        message: `${w.name} wants one Wednesday but has ${s.wednesday}.`,
+        key: 'warn.wednesdayExtra',
+        params: { name: w.name, count: s.wednesday },
       })
     }
   }
@@ -1322,7 +1451,8 @@ function finalizeWarnings(ctx: Ctx, stats: WorkerStats[], blocks: BlockInfo[]) {
         code: 'block-missing',
         severity: 'warn',
         workerId: w.id,
-        message: `${w.name} holds a Thursday without a complete block.`,
+        key: 'warn.blockMissing',
+        params: { name: w.name },
       })
     }
   }

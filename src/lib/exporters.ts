@@ -1,6 +1,6 @@
 import type { SolveResult } from './scheduler'
 import type { MonthSettings, WorkbenchState } from './model'
-import { MONTH_NAMES } from './model'
+import type { MsgKey, Params } from './i18n'
 
 export interface OutputRow {
   worker: string
@@ -10,11 +10,17 @@ export interface OutputRow {
   total: number
 }
 
+/** Header text and the month label come from the interface language. */
+export interface ExportText {
+  t: (key: MsgKey, params?: Params) => string
+  monthYear: string
+}
+
 export function outputRows(state: WorkbenchState, result: SolveResult): OutputRow[] {
   return result.stats.map((s) => {
     const worker = state.workers.find((w) => w.id === s.workerId)
     return {
-      worker: worker?.name ?? 'Unknown',
+      worker: worker?.name ?? '—',
       daysText: s.days.map((d) => String(d).padStart(2, '0')).join(' - '),
       weekend: s.weekend,
       thursday: s.thursday,
@@ -28,23 +34,30 @@ function csvCell(value: string | number): string {
   return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
-export function toCSV(state: WorkbenchState, result: SolveResult): string {
-  const header = ['Worker', 'Days Worked', 'Weekend Days', 'Thursday Days', 'Total Days']
-  const lines = [header.join(',')]
+function header(text: ExportText): string[] {
+  return [
+    text.t('export.worker'),
+    text.t('export.daysWorked'),
+    text.t('export.weekendDays'),
+    text.t('export.thursdayDays'),
+    text.t('export.totalDays'),
+  ]
+}
+
+export function toCSV(state: WorkbenchState, result: SolveResult, text: ExportText): string {
+  const lines = [header(text).map(csvCell).join(',')]
   for (const row of outputRows(state, result)) {
     lines.push(
       [row.worker, row.daysText, row.weekend, row.thursday, row.total].map(csvCell).join(','),
     )
   }
-  const label = `${MONTH_NAMES[state.settings.month - 1]} ${state.settings.year}`
   lines.push('')
-  lines.push(csvCell(`Shift Workbench - ${label} - seed ${state.settings.seed}`))
+  lines.push(csvCell(text.t('export.footer', { month: text.monthYear, seed: state.settings.seed })))
   return lines.join('\r\n')
 }
 
-export function toTSV(state: WorkbenchState, result: SolveResult): string {
-  const header = ['Worker', 'Days Worked', 'Weekend Days', 'Thursday Days', 'Total Days']
-  const lines = [header.join('\t')]
+export function toTSV(state: WorkbenchState, result: SolveResult, text: ExportText): string {
+  const lines = [header(text).join('\t')]
   for (const row of outputRows(state, result)) {
     lines.push([row.worker, row.daysText, row.weekend, row.thursday, row.total].join('\t'))
   }
@@ -55,8 +68,8 @@ export function monthFileSlug(settings: MonthSettings): string {
   return `shift-workbench-${settings.year}-${String(settings.month).padStart(2, '0')}`
 }
 
-export function downloadCSV(state: WorkbenchState, result: SolveResult) {
-  const blob = new Blob([`\ufeff${toCSV(state, result)}`], { type: 'text/csv;charset=utf-8' })
+export function downloadCSV(state: WorkbenchState, result: SolveResult, text: ExportText) {
+  const blob = new Blob([`\ufeff${toCSV(state, result, text)}`], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
@@ -67,14 +80,14 @@ export function downloadCSV(state: WorkbenchState, result: SolveResult) {
   URL.revokeObjectURL(url)
 }
 
-export async function copyTSV(state: WorkbenchState, result: SolveResult): Promise<boolean> {
-  const text = toTSV(state, result)
+export async function copyTSV(state: WorkbenchState, result: SolveResult, text: ExportText): Promise<boolean> {
+  const body = toTSV(state, result, text)
   try {
-    await navigator.clipboard.writeText(text)
+    await navigator.clipboard.writeText(body)
     return true
   } catch {
     const area = document.createElement('textarea')
-    area.value = text
+    area.value = body
     area.style.position = 'fixed'
     area.style.opacity = '0'
     document.body.appendChild(area)
